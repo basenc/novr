@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Text;
 using System;
+using NuclearOption.ModScripts;
 using NuclearOption.SavedMission;
 using NuclearOption.Networking.Lobbies;
 using NuclearOption.Workshop;
@@ -181,6 +182,27 @@ public class NativeGameActionAdapter
         return false;
     }
 
+    internal static IEnumerable<(MissionKey Key, MissionQuickLoad Mission)>
+        GetMissions(MissionTag mode)
+    {
+        MissionGroup.Init();
+        var mapLoader = ModTypes.Missions.MapLoader;
+
+        foreach (var key in MissionGroup.All.GetMissions())
+        {
+            // AddAutoTags reads the environment and both faction slots.
+            if (key.TryQuickLoad(out var mission) &&
+                mission.environment != null && mission.factions is { Count: >= 2 })
+            {
+                MissionTag.AddAutoTags(mission, mapLoader);
+                if (mission.missionSettings.Tags.Contains(mode))
+                {
+                    yield return (key, mission);
+                }
+            }
+        }
+    }
+
     public bool TrySelectOriginalMission(MissionKey missionKey)
     {
         if (_originalMainCanvas == null)
@@ -189,7 +211,8 @@ public class NativeGameActionAdapter
             return false;
         }
 
-        var pickers = _originalMainCanvas.GetComponentsInChildren<global::MissionsPicker>(true);
+        var pickers = _originalMainCanvas
+            .GetComponentsInChildren<global::MissionPicker>(true);
         for (var index = 0; index < pickers.Length; index++)
         {
             var picker = pickers[index];

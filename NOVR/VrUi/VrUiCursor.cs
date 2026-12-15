@@ -110,6 +110,8 @@ public class VrUiCursor: NOVRBehaviour
 
     // Direct pointer event state
     private PointerEventData? _pointerEventData;
+    private readonly List<RaycastResult> _pointerHits = new();
+    private int _pointerInputFrame = -1;
     private GameObject? _hovered;
     private GameObject? _pointerPress;
     private bool _wasLeftDown;
@@ -172,14 +174,11 @@ public class VrUiCursor: NOVRBehaviour
         _hasProjectionReferenceOverride = false;
     }
 
-    // Routes a synthetic click to whatever the cursor is over, by reusing the
-    // proven left-click selection path (closest-icon lookup that ignores
-    // iconImage.raycastTarget). The EventSystem pointer pipeline approach
-    // doesn't work here because the game's MapIcon raycastTarget state doesn't
-    // match its visibility for hover-based icons in the map view.
     public void SimulateLeftClick()
     {
-        ForwardMapClickIfNeeded();
+        // A binding can also send Select during the same pointer gesture.
+        if (_pointerInputFrame != Time.frameCount && !_wasLeftDown)
+            ForwardMapClickIfNeeded();
     }
 
 
@@ -284,11 +283,6 @@ public class VrUiCursor: NOVRBehaviour
 
             UpdateCursorAnimation(triggerDownThisFrame, _triggerIsPressed);
 
-            if (triggerDownThisFrame)
-            {
-                ForwardMapClickIfNeeded();
-            }
-
             _triggerWasPressed = _triggerIsPressed;
         }
         else
@@ -324,11 +318,6 @@ public class VrUiCursor: NOVRBehaviour
             }
 
             UpdateCursorAnimation(realMouse.leftButton.wasPressedThisFrame, realMouse.leftButton.isPressed);
-
-            if (realMouse.leftButton.wasPressedThisFrame)
-            {
-                ForwardMapClickIfNeeded();
-            }
         }
     }
 
@@ -352,13 +341,11 @@ public class VrUiCursor: NOVRBehaviour
 
     private void FirePointerEvents(Vector2 screenPoint, bool isLeftDown)
     {
+        if (isLeftDown || _wasLeftDown)
+            _pointerInputFrame = Time.frameCount;
+
         var es = EventSystem.current;
         if (es == null) return;
-
-        if (_activeCanvas == null || !_hasActiveCanvas) return;
-
-        var raycaster = _activeCanvas.GetComponent<GraphicRaycaster>();
-        if (raycaster == null) return;
 
         var ped = _pointerEventData;
         if (ped == null)
@@ -371,16 +358,10 @@ public class VrUiCursor: NOVRBehaviour
         ped.delta = Vector2.zero;
         ped.button = PointerEventData.InputButton.Left;
 
-        var results = new List<RaycastResult>();
-        raycaster.Raycast(ped, results);
-
-        // Get the event root (the ancestor that has Selectable or IPointerClickHandler)
-        GameObject? current = null;
-        if (results.Count > 0)
-        {
-            current = GetEventRoot(results[0].gameObject);
-            ped.pointerCurrentRaycast = results[0];
-        }
+        var (hit, current) = _activeCanvas != null && _hasActiveCanvas
+            ? RaycastPointer(es, ped, _activeCanvas.rootCanvas)
+            : default;
+        ped.pointerCurrentRaycast = hit;
 
         // Hover enter / exit — use hierarchy-walking version
         if (current != _hovered)
@@ -414,6 +395,7 @@ public class VrUiCursor: NOVRBehaviour
                 _pointerPress = current;
                 ped.pressPosition = screenPoint;
                 ped.pointerPress = current;
+                ped.pointerPressRaycast = ped.pointerCurrentRaycast;
                 ped.clickTime = Time.unscaledTime;
                 ped.clickCount = 1;
                 if (current != null)
@@ -445,24 +427,67 @@ public class VrUiCursor: NOVRBehaviour
                 }
             }
             _pointerPress = null;
+            ped.pointerPress = null;
+            ped.pointerPressRaycast = default;
         }
 
         _wasLeftDown = isLeftDown;
     }
 
-    private static GameObject? GetEventRoot(GameObject? obj)
+    private (RaycastResult Hit, GameObject? Target) RaycastPointer(
+        EventSystem es, PointerEventData pointer, Canvas root)
     {
-        if (obj == null) return null;
-        // Walk up to find the first ancestor with IPointerClickHandler (a button root)
-        Transform t = obj.transform;
-        while (t != null)
+        // TMP places the list and its blocker on separate child canvases.
+        es.RaycastAll(pointer, _pointerHits);
+        (RaycastResult Hit, GameObject? Target) firstIcon = default;
+        foreach (var hit in _pointerHits)
         {
-            if (t.GetComponent<IPointerClickHandler>() != null)
-                return t.gameObject;
-            t = t.parent;
+            if (hit.module is not GraphicRaycaster raycaster ||
+                raycaster.GetComponent<Canvas>().rootCanvas != root)
+                continue;
+
+            var target = ExecuteEvents.GetEventHandler<IPointerClickHandler>(
+                hit.gameObject);
+            var icon = target?.GetComponent<global::MapIcon>();
+            if (icon == null)
+            {
+                if (target == null && IsMapDecoration(hit.gameObject))
+                    continue;
+
+                return firstIcon.Hit.isValid
+                    ? firstIcon
+                    : (hit, target ?? hit.gameObject);
+            }
+
+            if (!IsInteractiveIcon(icon)) continue;
+            if (icon is global::AirbaseMapIcon airbase && CanSpawnAt(airbase))
+                return (hit, target);
+            if (!firstIcon.Hit.isValid)
+                firstIcon = (hit, target);
         }
-        return obj;
+
+        return firstIcon;
     }
+
+    private static bool IsMapDecoration(GameObject graphic)
+    {
+        var map = graphic.GetComponentInParent<global::DynamicMap>();
+        return map != null && map.iconLayer != null &&
+               graphic.transform.IsChildOf(map.iconLayer.transform);
+    }
+
+    private static bool IsInteractiveIcon(global::MapIcon icon) =>
+        icon.isActiveAndEnabled && icon.iconImage != null &&
+        icon.iconImage.isActiveAndEnabled && icon.iconImage.raycastTarget;
+
+    private static bool CanSpawnAt(global::AirbaseMapIcon icon)
+    {
+        var aircraft = SceneSingleton<CombatHUD>.i?.aircraft;
+        return (aircraft == null || aircraft.disabled) &&
+               GameManager.gameResolution != GameResolution.Defeat &&
+               icon.airbase != null && icon.airbase.AnyHangarsAvailable();
+    }
+
 
     private bool DisableStandardUIModule()
     {
@@ -768,8 +793,10 @@ public class VrUiCursor: NOVRBehaviour
     {
         if (_activeCanvas == null || !_hasActiveCanvas) return;
         if (_activeCanvas.name != "MapCanvas") return;
+        if (_hovered != null && _hovered.GetComponent<global::MapIcon>() == null &&
+            _hovered.GetComponent<IPointerClickHandler>() != null) return;
 
-        var dynamicMap = Object.FindObjectOfType<global::DynamicMap>();
+        var dynamicMap = SceneSingleton<global::DynamicMap>.i;
         if (dynamicMap == null) return;
 
         var mapImage = dynamicMap.mapImage;
@@ -802,9 +829,12 @@ public class VrUiCursor: NOVRBehaviour
 
         foreach (var icon in icons)
         {
-            if (icon == null || !icon.gameObject.activeInHierarchy) continue;
+            if (icon == null || !IsInteractiveIcon(icon)) continue;
+            if (icon is global::AirbaseMapIcon airbase && !CanSpawnAt(airbase))
+                continue;
 
-            Vector2 iconScreenPoint = camera.WorldToScreenPoint(icon.transform.position);
+            Vector2 iconScreenPoint = camera.WorldToScreenPoint(
+                icon.iconImage.transform.position);
             if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
                     mapImageRect, iconScreenPoint, camera, out var iconLocal))
             {

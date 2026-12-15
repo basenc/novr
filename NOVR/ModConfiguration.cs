@@ -158,7 +158,8 @@ public class ModConfiguration
             "Map",
             "Click Max Radius",
             0.0375f,
-            "Maximum normalized distance from the VR cursor to a map icon for the icon to be selectable on click. Distance is measured as a fraction of the map image's smaller dimension, so it stays consistent regardless of zoom level, HUD scale, or HMD resolution. Values from 0.0 to 0.5 are supported.");
+            "Maximum distance for the separate Select action, as a fraction " +
+            "of the map dimensions. Mouse clicks and VR triggers use icon bounds.");
 
         HudMinimapOpacity = config.Bind(
             "HUD",

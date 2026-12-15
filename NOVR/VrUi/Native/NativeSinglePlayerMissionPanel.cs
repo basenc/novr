@@ -177,11 +177,9 @@ public class NativeSinglePlayerMissionPanel : MonoBehaviour
 
         try
         {
-            MissionGroup.Init();
-            var entries = MissionSaveLoad
-                .QuickLoadMany(MissionGroup.All.GetMissions())
-                .Where(entry => HasTag(entry.mission, MissionTag.SinglePlayer))
-                .Select(entry => new MissionEntry(entry.key, entry.mission));
+            var entries = NativeGameActionAdapter
+                .GetMissions(MissionTag.SinglePlayer)
+                .Select(entry => new MissionEntry(entry.Key, entry.Mission));
             _missions.AddRange(entries);
         }
         catch (System.Exception exception)

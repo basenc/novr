@@ -710,13 +710,11 @@ public class NativeMultiplayerPanel : MonoBehaviour
 
         try
         {
-            MissionGroup.Init();
-            var entries = MissionSaveLoad.QuickLoadMany(MissionGroup.All.GetMissions());
-            foreach (var entry in entries)
+            var entries = NativeGameActionAdapter
+                .GetMissions(MissionTag.Multiplayer);
+            foreach (var (key, mission) in entries)
             {
-                if (!HasTag(entry.mission, MissionTag.Multiplayer)) continue;
-
-                _hostMissions.Add(new HostMissionEntry(entry.key, entry.mission));
+                _hostMissions.Add(new HostMissionEntry(key, mission));
             }
         }
         catch (Exception exception)
@@ -731,21 +729,6 @@ public class NativeMultiplayerPanel : MonoBehaviour
         SelectHostMission(_hostMissions.Count > 0 ? 0 : -1);
     }
 
-    private static bool HasTag(MissionQuickLoad mission, MissionTag tag)
-    {
-        var tags = mission.missionSettings.Tags;
-        if (tags == null) return false;
-
-        foreach (var existing in tags)
-        {
-            if (existing.Equals(tag))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     private void RefreshHostControls()
     {

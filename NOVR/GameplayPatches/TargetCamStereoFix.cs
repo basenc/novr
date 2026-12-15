@@ -41,7 +41,7 @@ internal static class TargetCamStereoFix
 // visibly applies. Bypasses fieldOfView entirely by tracking our own lerped FOV value per
 // TargetCam instance and applying it directly via Camera.projectionMatrix, which is a distinct
 // underlying mechanism from fieldOfView and unaffected by whatever is blocking that setter.
-[HarmonyPatch(typeof(TargetCam), "Update")]
+[HarmonyPatch(typeof(TargetCam))]
 internal static class TargetCamZoomWorkaround
 {
       private static readonly AccessTools.FieldRef<TargetCam, Camera> CamField =
@@ -54,22 +54,44 @@ internal static class TargetCamZoomWorkaround
       // reading cam.fieldOfView back (it never reflects what was actually requested).
       private static readonly Dictionary<TargetCam, float> CurrentFov = new();
 
-      [HarmonyPostfix]
-      private static void Postfix(TargetCam __instance)
+      [HarmonyPostfix, HarmonyPatch("SetLandingCam")]
+      private static void SetLandingProjection(
+            TargetCam __instance, TargetCam.CamMode ___currentMode,
+            float ___landingCamFoV)
       {
-                var cam = CamField(__instance);
-                if (cam == null || !cam.enabled) return;
+            var cam = CamField(__instance);
+            if (___currentMode == TargetCam.CamMode.landingMode &&
+                cam != null && cam.enabled)
+            {
+                  // Replace the persistent projection on the first landing frame.
+                  CurrentFov.Remove(__instance);
+                  ApplyProjection(cam, ___landingCamFoV);
+            }
+      }
 
-                var targetFov = TargetFovField(__instance);
+      [HarmonyPostfix, HarmonyPatch("Update")]
+      private static void UpdateZoom(
+            TargetCam __instance, TargetCam.CamMode ___currentMode)
+      {
+            var cam = CamField(__instance);
+            if (___currentMode != TargetCam.CamMode.landingMode &&
+                cam != null && cam.enabled)
+            {
+                  var targetFov = TargetFovField(__instance);
+                  if (!CurrentFov.TryGetValue(__instance, out var current))
+                  {
+                        current = targetFov;
+                  }
 
-                if (!CurrentFov.TryGetValue(__instance, out var current))
-                {
-                              current = targetFov;
-                }
+                  current = Mathf.Lerp(current, targetFov, Time.deltaTime);
+                  CurrentFov[__instance] = current;
+                  ApplyProjection(cam, current);
+            }
+      }
 
-                current = Mathf.Lerp(current, targetFov, Time.deltaTime);
-                CurrentFov[__instance] = current;
-
-                cam.projectionMatrix = Matrix4x4.Perspective(current, cam.aspect, cam.nearClipPlane, cam.farClipPlane);
+      private static void ApplyProjection(Camera cam, float fov)
+      {
+            cam.projectionMatrix = Matrix4x4.Perspective(
+                  fov, cam.aspect, cam.nearClipPlane, cam.farClipPlane);
       }
 }

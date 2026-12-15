@@ -11,8 +11,7 @@ namespace NOVR.Patches.HUD.Map;
 // and waypoint line/marker formatting to work with the 3D VR laser pointer in cockpit space.
 internal static class DynamicMapVrCursorPatch
 {
-    // Patches map item selection to use the VR cursor's existing pointer pipeline,
-    // matching exactly what a left-click on the map produces.
+    // Keep radius selection for the separate Select action, not pointer clicks.
     [HarmonyPatch(typeof(global::DynamicMap), "SelectFromMap")]
     private static class SelectFromMapPatch
     {
