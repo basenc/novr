@@ -137,8 +137,8 @@ if (NOVRPlugin.LogSource != null)
                 ModConfiguration.Instance.CockpitHeadForwardOffset.Value = f;
                 ModConfiguration.Instance.CockpitHeadRightOffset.Value = r;
             }
-            NOVRHeadsetData.CalibrateTranslation();
         }
+
         CameraStateManager.enableMouseLook = false;
     }
 

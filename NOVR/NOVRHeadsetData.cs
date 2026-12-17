@@ -7,9 +7,14 @@ namespace NOVR;
 [DefaultExecutionOrder(-100)]
 public class NOVRHeadsetData : NOVRBehaviour
 {
+    private static bool _hasCenter;
+    private static Vector3 _trackingOffset;
+
     public static Vector3 TranslationAnchor { get; private set; }
     public static Vector3 Translation { get; private set; }
-    public static Vector3 TranslationCalibrationOffset { get; private set; }
+    public static Vector3 TranslationCalibrationOffset => _trackingOffset + new Vector3(
+        ModConfiguration.Instance.CockpitHeadRightOffset.Value, 0f,
+        ModConfiguration.Instance.CockpitHeadForwardOffset.Value);
     public static Vector3 TranslationError => Translation - TranslationCalibrationOffset - TranslationAnchor;
 
     public static Quaternion Rotation { get; private set; }
@@ -21,21 +26,51 @@ public class NOVRHeadsetData : NOVRBehaviour
         TranslationAnchor = anchor;
     }
 
-    public static void CalibrateTranslation(CalibrationAxes calibrationAxes = CalibrationAxes.All, bool overrideExistingInNonCalibratedAxes = false)
+    internal static bool TryRecenter()
     {
-        Vector3 currentError = -GetHeadPosition();
-        bool ov = overrideExistingInNonCalibratedAxes;
-        TranslationCalibrationOffset = new Vector3(
-            (calibrationAxes & CalibrationAxes.X) != 0 ? currentError.x : ov ? TranslationCalibrationOffset.x : 0,
-            (calibrationAxes & CalibrationAxes.Y) != 0 ? currentError.y : ov ? TranslationCalibrationOffset.y : 0,
-            (calibrationAxes & CalibrationAxes.Z) != 0 ? currentError.z : ov ? TranslationCalibrationOffset.z : 0
-        ) + Vector3.forward * ModConfiguration.Instance.CockpitHeadForwardOffset.Value
-          + Vector3.right * ModConfiguration.Instance.CockpitHeadRightOffset.Value;
+        const InputTrackingState required =
+            InputTrackingState.Position | InputTrackingState.Rotation;
+
+        if (TryGetHeadDevice(out var device) &&
+            (!device.TryGetFeatureValue(CommonUsages.isTracked, out var tracked) || tracked) &&
+            (!device.TryGetFeatureValue(CommonUsages.trackingState, out var state) ||
+             (state & required) == required) &&
+            device.TryGetFeatureValue(CommonUsages.devicePosition, out var position) &&
+            device.TryGetFeatureValue(CommonUsages.deviceRotation, out var rotation) &&
+            position.sqrMagnitude < float.PositiveInfinity &&
+            Quaternion.Dot(rotation, rotation) is > 0f and < float.PositiveInfinity)
+        {
+            _trackingOffset = -position;
+            SetRotationOffset(rotation, CalibrationAxes.Yaw, false);
+            _hasCenter = true;
+            return true;
+        }
+
+        return false;
     }
 
-    public static void CalibrateRotation(CalibrationAxes calibrationAxes = CalibrationAxes.Yaw, bool overrideExistingInNonCalibratedAxes = false)
+    public static void CalibrateTranslation(
+        CalibrationAxes calibrationAxes = CalibrationAxes.All,
+        bool overrideExistingInNonCalibratedAxes = false)
     {
-        var currentRotation = GetHeadRotation();
+        var error = -GetHeadPosition();
+        var previous = overrideExistingInNonCalibratedAxes
+            ? _trackingOffset : Vector3.zero;
+        _trackingOffset = new Vector3(
+            (calibrationAxes & CalibrationAxes.X) != 0 ? error.x : previous.x,
+            (calibrationAxes & CalibrationAxes.Y) != 0 ? error.y : previous.y,
+            (calibrationAxes & CalibrationAxes.Z) != 0 ? error.z : previous.z);
+    }
+
+    public static void CalibrateRotation(
+        CalibrationAxes calibrationAxes = CalibrationAxes.Yaw,
+        bool overrideExistingInNonCalibratedAxes = false) =>
+        SetRotationOffset(GetHeadRotation(), calibrationAxes,
+            overrideExistingInNonCalibratedAxes);
+
+    private static void SetRotationOffset(Quaternion currentRotation,
+        CalibrationAxes calibrationAxes, bool overrideExistingInNonCalibratedAxes)
+    {
         var currentEuler = currentRotation.eulerAngles;
         Vector3 currentError = new(
             -Mathf.DeltaAngle(0f, currentEuler.x),
@@ -96,6 +131,10 @@ public class NOVRHeadsetData : NOVRBehaviour
 
     private void UpdateTransform()
     {
+        // Aircraft changes and tracking recovery must keep the session center.
+        if (!_hasCenter)
+            TryRecenter();
+
         Translation = TranslationAnchor + TranslationCalibrationOffset + GetHeadPosition();
         Rotation = RotationCalibrationOffset * GetHeadRotation();
     }

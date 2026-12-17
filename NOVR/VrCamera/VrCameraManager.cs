@@ -4,6 +4,7 @@ using Il2CppInterop.Runtime.InteropTypes.Arrays;
 #endif
 using System.Collections.Generic;
 using NOVR.GameplayPatches;
+using NuclearOption.Effects.VolumetricClouds;
 using UnityEngine;
 using UnityEngine.Rendering.Universal;
 
@@ -82,6 +83,7 @@ public class VrCameraManager: MonoBehaviour
 
         var trackedCamera = trackedCameraObject.AddComponent<Camera>();
         trackedCamera.CopyFrom(rootCamera);
+        EnsureCloudCamera(rootCamera, trackedCamera);
         var additionalCameraData = AdditionalCameraData.Create(trackedCamera);
         additionalCameraData?.SetRenderTypeBase();
         additionalCameraData?.SetAllowXrRendering(true);
@@ -114,8 +116,20 @@ public class VrCameraManager: MonoBehaviour
         DetailRendererVrCameraFix.BindToTrackedCamera(trackedCamera);
     }
 
+    private static void EnsureCloudCamera(Camera root, Camera tracked)
+    {
+        // The stock renderer also gates the ocean pass on this marker.
+        if (root.TryGetComponent<VolumetricCloudCamera>(out _) &&
+            !tracked.TryGetComponent<VolumetricCloudCamera>(out _))
+        {
+            tracked.gameObject.AddComponent<VolumetricCloudCamera>();
+        }
+    }
+
     private static void EnsureTrackedMainCameraRig(Camera rootCamera, Camera trackedCamera)
     {
+        EnsureCloudCamera(rootCamera, trackedCamera);
+
         if (rootCamera.enabled)
         {
             rootCamera.enabled = false;

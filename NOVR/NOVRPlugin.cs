@@ -12,7 +12,6 @@ using NOVR.VrUi;
 using NOVR.VrUi.SpecialBehavior;
 using UnityEngine;
 using UnityEngine.SceneManagement;
-using UnityEngine.XR;
 using System.Windows.Forms;
 using Application = UnityEngine.Application;
 using Debug = UnityEngine.Debug;
@@ -32,8 +31,6 @@ public class NOVRPlugin : BaseUnityPlugin
 
     public NOVRPlugin()
     {
-        
-        InputTracking.trackingAcquired += TrackingAcquired;
         _instance = this;
         ModFolderPath = Path.GetDirectoryName(Assembly.GetAssembly(typeof(NOVRPlugin)).Location);
 
@@ -45,11 +42,6 @@ public class NOVRPlugin : BaseUnityPlugin
         Core.Create();
     }
 
-    private void TrackingAcquired(XRNodeState obj)
-    {
-        NOVRHeadsetData.CalibrateTranslation();
-    }
-     
     private void Awake()
     {
 

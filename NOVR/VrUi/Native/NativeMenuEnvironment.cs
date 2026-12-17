@@ -94,6 +94,7 @@ public sealed class NativeMenuEnvironment : MonoBehaviour
     private GameObject? _shipRoot;
     private GameObject? _previewUnit;
     private GameObject? _waterPlane;
+    private bool _usesOceanMesh;
     private GameObject? _cloudPlane;
     private Material? _waterMaterial;
     private Texture2D? _waterTexture;
@@ -163,10 +164,10 @@ public sealed class NativeMenuEnvironment : MonoBehaviour
 
         EnsureRoot();
         PlaceRoot(menuTransform);
-        EnsureSimpleWaterPlane();
         EnsureCloudPlane();
         ApplyEnvironmentRenderSettings();
         ApplyEnvironmentCameraSettings();
+        UpdateWaterPlane(assetCache);
         EnsurePreviewScene();
         SetVisible(true);
         ApplyShipVisualOverrides();
@@ -328,6 +329,7 @@ public sealed class NativeMenuEnvironment : MonoBehaviour
         _shipRoot = null;
         _previewUnit = null;
         _waterPlane = null;
+        _usesOceanMesh = false;
         _cloudPlane = null;
         _spawnAttempted = false;
     }
@@ -372,6 +374,63 @@ public sealed class NativeMenuEnvironment : MonoBehaviour
         _visualRoot = visualRoot.transform;
 
         Debug.Log("[NOVR] Native menu environment root created.");
+    }
+
+    private void UpdateWaterPlane(NativeMenuEnvironmentAssetCache? cache)
+    {
+        if (_waterPlane == null)
+        {
+            DestroySimpleWaterResources();
+            _usesOceanMesh = false;
+        }
+
+        if (!_usesOceanMesh && _visualRoot != null && cache != null &&
+            cache.OceanMesh != null && cache.OceanUnderlay != null &&
+            cache.TryCreateWaterMaterial(out var material) && material != null)
+        {
+            if (_waterPlane != null)
+            {
+                _waterPlane.SetActive(false);
+                Object.Destroy(_waterPlane);
+                DestroySimpleWaterResources();
+            }
+
+            _waterMaterial = material;
+            _waterPlane = CreateOceanLayer(_visualRoot, cache.OceanMesh, material);
+            _waterPlane.transform.localPosition = SimpleWaterPlaneLocalPosition;
+            CreateOceanLayer(
+                _waterPlane.transform, cache.OceanMesh, cache.OceanUnderlay)
+                .transform.localPosition = Vector3.down * 2f;
+            _usesOceanMesh = true;
+            Debug.Log("[NOVR] Native menu uses the Encyclopedia ocean and underlay.");
+        }
+        else if (_waterPlane == null)
+        {
+            EnsureSimpleWaterPlane();
+        }
+
+        if (_usesOceanMesh && _waterPlane != null && _waterMaterial != null &&
+            _environmentCamera != null && _visualRoot != null)
+        {
+            var origin = _visualRoot.TransformPoint(SimpleWaterPlaneLocalPosition);
+            var eye = _environmentCamera.transform.position;
+            _waterPlane.transform.position = new Vector3(eye.x, origin.y, eye.z);
+            _waterMaterial.SetVector("_OriginOffset", new Vector4(
+                origin.x - eye.x, origin.z - eye.z, 0f, 0f));
+        }
+    }
+
+    private static GameObject CreateOceanLayer(
+        Transform parent, Mesh mesh, Material material)
+    {
+        var layer = new GameObject(material.name);
+        layer.transform.SetParent(parent, false);
+        layer.layer = 0;
+        layer.AddComponent<MeshFilter>().sharedMesh = mesh;
+        var renderer = layer.AddComponent<MeshRenderer>();
+        renderer.sharedMaterial = material;
+        renderer.shadowCastingMode = ShadowCastingMode.Off;
+        return layer;
     }
 
     private void EnsureSimpleWaterPlane()

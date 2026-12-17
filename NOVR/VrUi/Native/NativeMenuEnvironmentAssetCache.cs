@@ -19,7 +19,7 @@ public sealed class NativeMenuEnvironmentAssetCache : MonoBehaviour
     private static readonly BindingFlags InstanceFields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
     private Material? _waterMaterialTemplate;
-    private Texture2D? _menuOceanBasecolor;
+
     private Texture2D? _oceanBasecolor;
     private Texture2D? _oceanDepthmap;
     private Texture2D? _terrainColorMap;
@@ -53,6 +53,8 @@ public sealed class NativeMenuEnvironmentAssetCache : MonoBehaviour
 
     public static NativeMenuEnvironmentAssetCache? Instance { get; private set; }
 
+    public Mesh? OceanMesh { get; private set; }
+    public Material? OceanUnderlay { get; private set; }
     public bool HasWaterMaterial => IsAlive(_waterMaterialTemplate);
     public bool HasCloudPlane => IsAlive(_cloudPlaneTemplate);
     public bool HasCloudMaterials => IsAlive(_cloudLayerMaterialTemplate) && IsAlive(_cloudMaterialTemplate);
@@ -99,7 +101,7 @@ public sealed class NativeMenuEnvironmentAssetCache : MonoBehaviour
         }
 
         DestroyCachedMaterial(ref _waterMaterialTemplate);
-        DestroyCachedTexture(ref _menuOceanBasecolor);
+
         DestroyCachedMaterial(ref _cloudLayerMaterialTemplate);
         DestroyCachedMaterial(ref _cloudMaterialTemplate);
         DestroyCachedMaterial(ref _distantCloudMaterialTemplate);
@@ -110,7 +112,7 @@ public sealed class NativeMenuEnvironmentAssetCache : MonoBehaviour
     public bool TryCreateWaterMaterial(out Material? material)
     {
         material = null;
-        if (!IsAlive(_waterMaterialTemplate))
+        if (!HasWaterMaterial || _oceanBasecolor == null || _oceanDepthmap == null)
         {
             return false;
         }
@@ -406,6 +408,14 @@ public sealed class NativeMenuEnvironmentAssetCache : MonoBehaviour
 
     private void CacheFromEncyclopediaScene(Scene scene, string trigger)
     {
+        var water = FindSceneComponent<WaterManager>(scene);
+        if (water != null)
+        {
+            OceanMesh = water.GetComponent<MeshFilter>()?.sharedMesh;
+            OceanUnderlay = water.transform.Find("waterUnderLayer")
+                ?.GetComponent<MeshRenderer>()?.sharedMaterial;
+        }
+
         CacheFromObjects(
             FindSceneComponent<MapSettings>(scene),
             FindSceneComponent<LevelInfo>(scene),
@@ -454,6 +464,8 @@ public sealed class NativeMenuEnvironmentAssetCache : MonoBehaviour
         Debug.Log(
             $"[NOVR] Native menu environment cached Encyclopedia assets via {trigger}: " +
             $"waterMaterial={Describe(_waterMaterialTemplate)}, " +
+            $"oceanMesh={Describe(OceanMesh)}, " +
+            $"oceanUnderlay={Describe(OceanUnderlay)}, " +
             $"oceanBasecolor={Describe(_oceanBasecolor)}, " +
             $"oceanDepthmap={Describe(_oceanDepthmap)}, " +
             $"terrainColorMap={Describe(_terrainColorMap)}, " +
@@ -586,11 +598,8 @@ private void LogMissingObjectDiagnostic(string trigger)
 
     private void ApplyCachedWaterTextures(Material material)
     {
-        var basecolor = GetMenuOceanBasecolorTexture();
-        SetMaterialTexture(material, "_macro_basecolor", basecolor);
+        SetMaterialTexture(material, "_macro_basecolor", _oceanBasecolor);
         SetMaterialTexture(material, "_macro_depth", _oceanDepthmap);
-        SetMaterialTexture(material, "_BaseMap", basecolor);
-        SetMaterialTexture(material, "_MainTex", basecolor);
 
         if (material.HasProperty("_size"))
         {
@@ -603,46 +612,6 @@ private void LogMissingObjectDiagnostic(string trigger)
         }
     }
 
-    private Texture2D GetMenuOceanBasecolorTexture()
-    {
-        if (_menuOceanBasecolor != null)
-        {
-            return _menuOceanBasecolor;
-        }
-
-        const int size = 128;
-        var texture = new Texture2D(size, size, TextureFormat.RGBA32, true)
-        {
-            name = "NOVR Menu Deep Ocean Basecolor",
-            wrapMode = TextureWrapMode.Repeat,
-            filterMode = FilterMode.Trilinear,
-            anisoLevel = 4,
-            hideFlags = HideFlags.HideAndDontSave
-        };
-
-        var deep = new Color(0.025f, 0.15f, 0.28f, 1f);
-        var mid = new Color(0.04f, 0.22f, 0.36f, 1f);
-        var highlight = new Color(0.065f, 0.31f, 0.46f, 1f);
-
-        for (var y = 0; y < size; y++)
-        {
-            for (var x = 0; x < size; x++)
-            {
-                var broad = Mathf.PerlinNoise(x * 0.035f, y * 0.035f);
-                var fine = Mathf.PerlinNoise(x * 0.12f + 17.3f, y * 0.12f + 42.1f);
-                var wave = Mathf.Sin((x * 0.12f) + (y * 0.05f)) * 0.08f;
-                var t = Mathf.Clamp01(0.18f + broad * 0.52f + fine * 0.16f + wave);
-                var color = t < 0.58f
-                    ? Color.Lerp(deep, mid, t / 0.58f)
-                    : Color.Lerp(mid, highlight, (t - 0.58f) / 0.42f);
-                texture.SetPixel(x, y, color);
-            }
-        }
-
-        texture.Apply(true, true);
-        _menuOceanBasecolor = texture;
-        return texture;
-    }
 
     private static void SetMaterialTexture(Material material, string propertyName, Texture? texture)
     {
@@ -724,16 +693,6 @@ private void LogMissingObjectDiagnostic(string trigger)
         material = null;
     }
 
-    private static void DestroyCachedTexture(ref Texture2D? texture)
-    {
-        if (texture == null)
-        {
-            return;
-        }
-
-        Object.Destroy(texture);
-        texture = null;
-    }
 
     private static void DestroyCachedGameObject(ref GameObject? gameObject)
     {

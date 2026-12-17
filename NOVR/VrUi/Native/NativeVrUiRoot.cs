@@ -420,12 +420,11 @@ public class NativeVrUiRoot : NOVRBehaviour
 
     private void RecenterImmediately()
     {
-        NOVRHeadsetData.CalibrateTranslation();
-        NOVRHeadsetData.CalibrateRotation();
         _recenterPending = false;
         _liveRecenterPending = false;
         UpdateRecenterButtonText();
-        Debug.Log("[NOVR] VR view recentered.");
+        if (NOVRHeadsetData.TryRecenter())
+            Debug.Log("[NOVR] VR view recentered.");
     }
 
     private void UpdatePendingRecenter(bool shouldShowNativeUi)
