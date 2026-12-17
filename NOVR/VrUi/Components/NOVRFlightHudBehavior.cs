@@ -8,7 +8,7 @@ public class NOVRFlightHudBehavior : UIRenderedCanvasBehavior
     public override void Awake()
     {
         base.Awake();
-        var hudcenter = FindChildStartingWith(transform, "HUDCenter");
+        var hudcenter = GetComponent<FlightHud>().GetLegacyHUDCenter();
         if (hudcenter != null) hudcenter.gameObject.AddComponent(typeof(NoVrHudBehavior));
         
         var hmdcenter = FindChildStartingWith(transform, "HMDCenter");
@@ -16,8 +16,9 @@ public class NOVRFlightHudBehavior : UIRenderedCanvasBehavior
         
         if (hudcenter != null)
         {
-            MoveHmdPanelToHud("TopRightPanel", hudcenter, new Vector3(330, 290, 0f), new Vector3(0.6f, 0.6f, 0.6f));
-            MoveHmdPanelToHud("LowerLeftPanel", hudcenter, new Vector3(-400f, 80f, 0f), new Vector3(0.6f, 0.6f, 0.6f));
+            var lowerLeft = FindChildStartingWith(transform, "LowerLeftPanel");
+            if (lowerLeft != null)
+                MovePanelToHud(lowerLeft, hudcenter, new Vector3(-400f, 80f, 0f));
         }
 
         var targetDesignator = FindChildStartingWith(transform, "targetDesignator");
@@ -38,25 +39,22 @@ public class NOVRFlightHudBehavior : UIRenderedCanvasBehavior
         transform.rotation = Quaternion.identity;
     }
     
-    private void MoveHmdPanelToHud(string panelName, Transform noVrHudParent, Vector3 localPosition, Vector3 localScale)
+    internal static void PositionWeaponPanel(Transform panel, Transform center)
     {
-        if (noVrHudParent == null)
-            return;
-        
-        var panel = FindChildStartingWith(transform, panelName);
-        if (panel == null)
-            return;
-        
-        panel.SetParent(noVrHudParent, false);
-        panel.localPosition = localPosition;
+        MovePanelToHud(panel, center, new Vector3(330f, 290f, 0f));
+        PositionTopRightPanelChildren(panel);
+    }
+
+    private static void MovePanelToHud(
+        Transform panel, Transform center, Vector3 position)
+    {
+        if (panel.parent != center)
+            panel.SetParent(center, false);
+
+        panel.localPosition = position;
         panel.localEulerAngles = Vector3.zero;
-        panel.localScale = localScale;
+        panel.localScale = Vector3.one * 0.6f;
         MakePanelInvisible(panel);
-        
-        if (panelName == "TopRightPanel")
-        {
-            PositionTopRightPanelChildren(panel);
-        }
     }
     
     private static void MakePanelInvisible(Transform panel)

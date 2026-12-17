@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using System.Text;
 using System;
-using NuclearOption.ModScripts;
 using NuclearOption.SavedMission;
 using NuclearOption.Networking.Lobbies;
 using NuclearOption.Workshop;
@@ -186,7 +185,6 @@ public class NativeGameActionAdapter
         GetMissions(MissionTag mode)
     {
         MissionGroup.Init();
-        var mapLoader = ModTypes.Missions.MapLoader;
 
         foreach (var key in MissionGroup.All.GetMissions())
         {
@@ -194,7 +192,7 @@ public class NativeGameActionAdapter
             if (key.TryQuickLoad(out var mission) &&
                 mission.environment != null && mission.factions is { Count: >= 2 })
             {
-                MissionTag.AddAutoTags(mission, mapLoader);
+                MissionTag.AddAutoTags(mission);
                 if (mission.missionSettings.Tags.Contains(mode))
                 {
                     yield return (key, mission);

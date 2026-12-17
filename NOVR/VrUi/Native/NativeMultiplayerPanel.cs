@@ -918,9 +918,9 @@ public class NativeMultiplayerPanel : MonoBehaviour
             lobby.SetData("mission_name", mission.Name.SanitizeRichText(128));
             lobby.SetData("mission_description", mission.missionSettings.description.SanitizeRichText(1000));
             lobby.SetData("mission_pvp_type", MissionTag.GetPvpTypeLobbyString(mission));
-            if (TryGetMapName(mission.MapKey, out var mapName))
+            if (MapLoader.i.TryResolveKey(mission.MapKey, out var map))
             {
-                lobby.SetData("map_name", mapName);
+                lobby.SetData("map_name", map.MapName);
             }
 
             var publishedFileId = mission.LoadKey?.WorkshopId;
@@ -969,20 +969,6 @@ public class NativeMultiplayerPanel : MonoBehaviour
         };
     }
 
-    private static bool TryGetMapName(MapKey mapKey, out string mapName)
-    {
-        var mapLoaders = Resources.FindObjectsOfTypeAll<MapLoader>();
-        for (var index = 0; index < mapLoaders.Length; index++)
-        {
-            if (mapLoaders[index] != null && mapLoaders[index].TryGetMapName(mapKey, out mapName))
-            {
-                return true;
-            }
-        }
-
-        mapName = "";
-        return false;
-    }
 
     private void SetHostStatus(string status)
     {

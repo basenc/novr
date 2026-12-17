@@ -4,6 +4,7 @@ using NuclearOption.Networking;
 using NuclearOption.Networking.Lobbies;
 using NuclearOption.Workshop;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace NOVR.VrUi.Native;
@@ -128,6 +129,7 @@ public class NativeVrUiRoot : NOVRBehaviour
             SetUtilityWidgetMode(ShouldShowStockNativeUiToggle()
                 ? UtilityWidgetMode.EnableNativeUi
                 : UtilityWidgetMode.Hidden);
+            HandleRecenterShortcut(false, allowDelayed: false);
             return;
         }
 
@@ -361,18 +363,36 @@ public class NativeVrUiRoot : NOVRBehaviour
         VrUiCursor.I?.ClearProjectionReferenceRotation();
     }
 
-    private void HandleRecenterShortcut(bool shouldShowNativeUi)
+    private void HandleRecenterShortcut(bool shouldShowNativeUi,
+        bool allowDelayed = true)
     {
-        if (!UnityEngine.Input.GetKeyDown(ModConfiguration.Instance.RecenterShortcut.Value)) return;
+        var quick = VrUiCursor.I?.GetButton(VrUiCursor.CursorAction.QuickRecenter)
+            ?? KeyCode.None;
+        var delayed = ModConfiguration.Instance.RecenterShortcut.Value;
+        bool instant = quick != KeyCode.None && quick != delayed &&
+            Input.GetKeyDown(quick);
+        bool queued = allowDelayed && delayed != KeyCode.None &&
+            Input.GetKeyDown(delayed);
 
-        if (shouldShowNativeUi)
+        if ((instant || queued) && Application.isFocused &&
+            _settingsPanel?.CapturingBinding != true &&
+            !IsControlMapperOpen() && !IsEditingText())
         {
-            RecenterMenu();
+            if (instant)
+                RecenterImmediately();
+            else if (shouldShowNativeUi)
+                RecenterMenu();
+            else
+                QueueLiveRecenter();
         }
-        else
-        {
-            QueueLiveRecenter();
-        }
+    }
+
+    private static bool IsEditingText()
+    {
+        var selected = EventSystem.current?.currentSelectedGameObject;
+        return selected != null &&
+            (selected.GetComponent<InputField>()?.isFocused == true ||
+             selected.GetComponent<TMPro.TMP_InputField>()?.isFocused == true);
     }
 
     private void QueueLiveRecenter()
@@ -387,10 +407,7 @@ public class NativeVrUiRoot : NOVRBehaviour
         if (!_liveRecenterPending) return;
         if (Time.unscaledTime < _pendingLiveRecenterTime) return;
 
-        NOVRHeadsetData.CalibrateTranslation();
-        NOVRHeadsetData.CalibrateRotation();
-        _liveRecenterPending = false;
-        Debug.Log("[NOVR] Live recenter applied.");
+        RecenterImmediately();
     }
 
     private void RecenterMenu()
@@ -401,15 +418,14 @@ public class NativeVrUiRoot : NOVRBehaviour
         Debug.Log($"[NOVR] Native VR UI recenter queued for {RecenterDelaySeconds:0.0} seconds from now.");
     }
 
-    private void RecenterMenuImmediately()
+    private void RecenterImmediately()
     {
-        // CaptureMenuAnchor();
-        // UpdatePlacement(true);
         NOVRHeadsetData.CalibrateTranslation();
         NOVRHeadsetData.CalibrateRotation();
         _recenterPending = false;
+        _liveRecenterPending = false;
         UpdateRecenterButtonText();
-        Debug.Log("[NOVR] Native VR UI recentered.");
+        Debug.Log("[NOVR] VR view recentered.");
     }
 
     private void UpdatePendingRecenter(bool shouldShowNativeUi)
@@ -429,7 +445,7 @@ public class NativeVrUiRoot : NOVRBehaviour
 
         if (Time.unscaledTime >= _pendingRecenterTime)
         {
-            RecenterMenuImmediately();
+            RecenterImmediately();
             return;
         }
 
@@ -497,16 +513,23 @@ public class NativeVrUiRoot : NOVRBehaviour
         if (_recenterWidgetRoot == null) return;
 
         var widget = _recenterWidgetRoot.transform;
-        if (_utilityWidgetMode == UtilityWidgetMode.Recenter && _root != null &&
-            VrUiCursor.I?.RuntimeMode == VrUiCursor.RuntimeInputMode.Head)
+        var menu = _utilityWidgetMode switch
+        {
+            UtilityWidgetMode.EnableNativeUi => _mainCanvas,
+            UtilityWidgetMode.Recenter when VrUiCursor.I?.RuntimeMode ==
+                VrUiCursor.RuntimeInputMode.Head => _root,
+            _ => null
+        };
+
+        if (menu != null && menu.transform is RectTransform panel)
         {
             // Keep a separate root canvas for the widget's raycaster.
-            var menu = _root.transform;
-            float y = -(NativeCanvasSize.y + RecenterWidgetCanvasSize.y) / 2f;
+            var bounds = panel.rect;
+            float y = bounds.yMin - RecenterWidgetCanvasSize.y / 2f;
             widget.SetParent(null, false);
             widget.SetPositionAndRotation(
-                menu.TransformPoint(0f, y, 0f), menu.rotation);
-            widget.localScale = menu.localScale;
+                panel.TransformPoint(bounds.center.x, y, 0f), panel.rotation);
+            widget.localScale = panel.lossyScale;
         }
         else
         {

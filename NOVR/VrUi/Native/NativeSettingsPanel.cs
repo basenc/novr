@@ -47,6 +47,7 @@ public class NativeSettingsPanel : MonoBehaviour
     private VrUiCursor.CursorAction _captureAction;
     private float _cursorCaptureStartTime;
     private bool _cursorBindingConflict;
+    private int _lastCaptureFrame = -1;
     private static readonly KeyCode[] CaptureKeys =
         (KeyCode[])Enum.GetValues(typeof(KeyCode));
     private int _bindingDeviceFilterIndex;
@@ -60,6 +61,11 @@ public class NativeSettingsPanel : MonoBehaviour
     private string _bindingStatus = "Select REMAP, release the mouse, then press the new input.";
     private float _nextRowY;
     private bool _wasVisible;
+
+    // The settings panel can finish capture before the UI root reads input.
+    internal bool CapturingBinding => _captureCursor != null ||
+        _queuedBinding != null || _inputMapper != null ||
+        _lastCaptureFrame == Time.frameCount;
 
     public void Initialize(NativeGameActionAdapter actions, RectTransform root)
     {
@@ -303,7 +309,6 @@ public class NativeSettingsPanel : MonoBehaviour
         AddFloatRow("Virtual Joystick Centering", () => PlayerSettings.virtualJoystickCentering, value => SetPlayerFloat("VirtualJoystickCentering", value, static assigned => PlayerSettings.virtualJoystickCentering = assigned, apply: true), 0f, 1f, 0.05f, value => $"{value:0.00}");
         AddFloatRow("View Sensitivity", () => PlayerSettings.viewSensitivity, value => SetPlayerFloat("ViewSensitivity", value, static assigned => PlayerSettings.viewSensitivity = assigned, apply: true), 0f, 1f, 0.05f, value => $"{value:0.00}");
         AddFloatRow("View Smoothing", () => PlayerSettings.viewSmoothing, value => SetPlayerFloat("ViewSmoothing", value, static assigned => PlayerSettings.viewSmoothing = assigned, apply: true), 0f, 1f, 0.05f, value => $"{value:0.00}");
-        AddFloatRow("Button Click Delay", () => PlayerSettings.clickDelay, value => SetPlayerFloat("ClickDelay", value, static assigned => PlayerSettings.clickDelay = assigned, apply: true), 0f, 1f, 0.05f, value => $"{value:0.00} s");
         AddFloatRow("Button Hold Delay", () => PlayerSettings.pressDelay, value => SetPlayerFloat("PressDelay", value, static assigned => PlayerSettings.pressDelay = assigned, apply: true), 0f, 1f, 0.05f, value => $"{value:0.00} s");
     }
 
@@ -315,7 +320,7 @@ public class NativeSettingsPanel : MonoBehaviour
         if (_captureCursor != null)
         {
             AddReadOnlyRow(_cursorBindingConflict
-                ? "Another cursor action uses this button. Press a different button."
+                ? "Another VR action uses this button. Press a different button."
                 : "Press a joystick button or key within 8 seconds.");
             AddActionRow("Keep the current assignment", "CANCEL", () =>
             {
@@ -345,6 +350,8 @@ public class NativeSettingsPanel : MonoBehaviour
         AddCursorBinding(cursor, VrUiCursor.CursorAction.HeadClick, "Head Click");
         AddCursorBinding(cursor, VrUiCursor.CursorAction.ScrollUp, "Scroll Up");
         AddCursorBinding(cursor, VrUiCursor.CursorAction.ScrollDown, "Scroll Down");
+        AddCursorBinding(cursor, VrUiCursor.CursorAction.QuickRecenter,
+            "Quick Recenter");
     }
 
     private void AddCursorBinding(VrUiCursor cursor,
@@ -406,8 +413,12 @@ public class NativeSettingsPanel : MonoBehaviour
 
     private void StopCursorCapture()
     {
-        if (_captureCursor != null) _captureCursor.CapturingButton = false;
-        _captureCursor = null;
+        if (_captureCursor != null)
+        {
+            _lastCaptureFrame = Time.frameCount;
+            _captureCursor.CapturingButton = false;
+            _captureCursor = null;
+        }
     }
 
     private void RenderBindingsTab()
@@ -708,13 +719,27 @@ public class NativeSettingsPanel : MonoBehaviour
         AddToggleRow("Lag PIP", () => PlayerSettings.lagPip, value => SetHudBool("LagPip", value, static assigned => PlayerSettings.lagPip = assigned));
         AddToggleRow("Range Circle", () => PlayerSettings.rangeCircle, value => SetHudBool("RangeCircle", value, static assigned => PlayerSettings.rangeCircle = assigned));
         AddToggleRow("Gauges", () => PlayerSettings.gauges, value => SetHudBool("Gauges", value, static assigned => PlayerSettings.gauges = assigned));
-        AddToggleRow("HUD Weapons", () => PlayerSettings.hudWeapons, value => SetHudBool("HUDWeapons", value, static assigned => PlayerSettings.hudWeapons = assigned));
+        AddOptionRow("Weapons and countermeasures",
+            new[] { "HMD", "Corner", "None" },
+            () => PlayerSettings.hudWeapons, value =>
+            {
+                SetPlayerInt("HUDWeapons", value,
+                    static assigned => PlayerSettings.hudWeapons = assigned);
+                ApplyHudSettings();
+            });
         AddFloatRow("HMD Width", () => PlayerSettings.hmdWidth, value => SetHudFloat("HMDWidth", value, static assigned => PlayerSettings.hmdWidth = assigned), 500f, hmdWidthMax, 10f, value => $"{value:0} px");
         AddFloatRow("HMD Height", () => PlayerSettings.hmdHeight, value => SetHudFloat("HMDHeight", value, static assigned => PlayerSettings.hmdHeight = assigned), 500f, 1080f, 10f, value => $"{value:0} px");
         AddFloatRow("HMD Side Distance", () => PlayerSettings.hmdSideDist, value => SetHudFloat("HMDSideDist", value, static assigned => PlayerSettings.hmdSideDist = assigned), 100f, hmdSideDistMax, 5f, value => $"{value:0} px");
         AddFloatRow("HMD Side Angle", () => PlayerSettings.hmdSideAngle, value => SetHudFloat("HMDSideAngle", value, static assigned => PlayerSettings.hmdSideAngle = assigned), 0f, 90f, 1f, value => $"{value:0} deg");
         AddFloatRow("HMD Top Height", () => PlayerSettings.hmdTopHeight, value => SetHudFloat("HMDTopHeight", value, static assigned => PlayerSettings.hmdTopHeight = assigned), -hmdTopHeightMax, hmdTopHeightMax, 5f, value => $"{value:0} px");
-        AddFloatRow("HMD Hide Distance", () => PlayerSettings.hmdHideDist, value => SetHudFloat("HMDHideDist", value, static assigned => PlayerSettings.hmdHideDist = assigned), 0.2f, 1f, 0.05f, value => $"{value * 100f:0}%");
+        AddFloatRow("HMD Bearing Angle", () => PlayerSettings.hmdBearingAngle,
+            value => SetHudFloat("HMDBearingAngle", value,
+                static assigned => PlayerSettings.hmdBearingAngle = assigned),
+            14f, 60f, 1f, value => $"{value:0} deg");
+        AddFloatRow("HMD Docking Angle", () => PlayerSettings.hmdDockAngle,
+            value => SetHudFloat("HMDDockAngle", value,
+                static assigned => PlayerSettings.hmdDockAngle = assigned),
+            12f, 60f, 1f, value => $"{value:0} deg");
         AddFloatRow("HMD Icon Size", () => PlayerSettings.hmdIconSize, value => SetHudFloat("HMDIconSize", value, static assigned => PlayerSettings.hmdIconSize = assigned), 10f, 80f, 5f, value => $"{value:0}");
         AddFloatRow("HUD Text Size", () => PlayerSettings.hudTextSize, value => SetHudFloat("HUDTextSize", value, static assigned => PlayerSettings.hudTextSize = assigned), 20f, 80f, 2f, value => $"{value:0}");
         AddFloatRow("HMD Text Size", () => PlayerSettings.hmdTextSize, value => SetHudFloat("HMDTextSize", value, static assigned => PlayerSettings.hmdTextSize = assigned), 20f, 80f, 2f, value => $"{value:0}");
@@ -1388,6 +1413,7 @@ public class NativeSettingsPanel : MonoBehaviour
     {
         if (_inputMapper == null) return;
 
+        _lastCaptureFrame = Time.frameCount;
         _inputMapper.RemoveAllEventListeners();
         _inputMapper = null;
         _activeBinding = null;

@@ -8,91 +8,70 @@ namespace NOVR.VrUi.SpecialBehavior;
 public class PitchCompassBehavior : MonoBehaviour
 {
     private const int FullPitchStepCount = 36;
-    private const int SliceCount = FullPitchStepCount + 1;
+
     private const float PitchRangeDegrees = 180f;
     private const float PitchStepDegrees = PitchRangeDegrees / FullPitchStepCount;
     private const string SliceRootName = "NOVR_PitchCompassSlices";
 
     private static readonly FieldInfo PitchCompassField = AccessTools.Field(typeof(FlightHud), "pitchCompass");
-    private static readonly FieldInfo CockpitTransformField = AccessTools.Field(typeof(FlightHud), "cockpitTransform");
+
 
     private RawImage _sourcePitchCompass;
     private RectTransform _sliceRoot;
     private Material _depthTestedMaterial;
     private float _fullTextureDisplayHeight;
-    private bool _hasBuiltSlices;
-    
-    
     private FlightHud _flightHud;
-    private Transform _cockpitTransform;
 
-    private void Start()
+    private void Awake()
     {
-        BuildSlices();
+        _flightHud = GetComponent<FlightHud>();
     }
 
-    private void OnEnable()
+    private void LateUpdate()
     {
-        BuildSlices();
+        var aircraft = _flightHud.CurrentAircraft;
+        var cockpit = aircraft != null ? aircraft.cockpit : null;
+        var visible = _flightHud.LegacyHUDVisible && cockpit != null;
+        if (visible && _sliceRoot == null)
+            BuildSlices();
+
+        // The slice canvas lives outside the game's pitchCompassCenter.
+        if (_sliceRoot != null && _sliceRoot.gameObject.activeSelf != visible)
+            _sliceRoot.gameObject.SetActive(visible);
+
+        if (visible && _sliceRoot != null && cockpit != null)
+        {
+            _sourcePitchCompass.enabled = false;
+            _sliceRoot.position = Vector3.zero;
+            _sliceRoot.rotation = LadderRotation(cockpit.transform.rotation);
+        }
     }
 
-    private void Update()
+    private static Quaternion LadderRotation(Quaternion rotation)
     {
-        if (!_hasBuiltSlices) return;
-        RefreshCockpitTransform();
-        if (_sliceRoot == null || _cockpitTransform == null) return;
-        
-        _sliceRoot.transform.position = Vector3.zero;
-        
-        
-        var inverseCockpitRotation = Quaternion.Inverse(_cockpitTransform.rotation);
+        var inverseCockpitRotation = Quaternion.Inverse(rotation);
         var targetUp = inverseCockpitRotation * Vector3.up;
         var planeReference = Vector3.forward;
         
         var targetRight = Vector3.Cross(targetUp, planeReference).normalized;
         var targetForward = Vector3.Cross(targetUp, targetRight).normalized;
         
-        _sliceRoot.transform.rotation = Quaternion.LookRotation(targetForward, targetUp);
-        
-        _sourcePitchCompass.enabled = false;
+        return Quaternion.LookRotation(targetForward, targetUp);
     }
 
-
-    
     private void BuildSlices()
     {
-        if (_hasBuiltSlices)
+        var source = PitchCompassField.GetValue(_flightHud) as RawImage;
+        if (source == null || source.texture == null)
         {
-            return;
-        }
-        _flightHud = GetComponent<FlightHud>();
-        if (_flightHud == null)
-        {
-            Debug.LogWarning($"{nameof(PitchCompassBehavior)}: Could not find FlightHud on {name}");
+            enabled = false;
+            Debug.LogWarning("[NOVR] Missing pitch ladder image or texture");
             return;
         }
 
-        if (!RefreshCockpitTransform())
-        {
-            Debug.LogWarning($"{nameof(PitchCompassBehavior)}: Could not find cockpitTransform");
-            return;
-        }
-
-        _sourcePitchCompass = PitchCompassField.GetValue(_flightHud) as RawImage;
-        if (_sourcePitchCompass == null)
-        {
-            Debug.LogWarning($"{nameof(PitchCompassBehavior)}: Could not find pitchCompass RawImage");
-            return;
-        }
-
-        var sourceTexture = _sourcePitchCompass.texture;
-        if (sourceTexture == null)
-        {
-            Debug.LogWarning($"{nameof(PitchCompassBehavior)}: pitchCompass has no texture");
-            return;
-        }
-
-        var sourceRectTransform = _sourcePitchCompass.rectTransform;
+        _sourcePitchCompass = source;
+        var sourceTexture = source.texture;
+        var sourceRectTransform = source.rectTransform;
         _fullTextureDisplayHeight = sourceRectTransform.rect.height / _sourcePitchCompass.uvRect.height;
         _sliceRoot = CreateSliceRoot(sourceRectTransform);
 
@@ -124,30 +103,13 @@ public class PitchCompassBehavior : MonoBehaviour
         // through the windscreen.
         LayerHelper.SetLayerRecursive(_sliceRoot, LayerHelper.GetVrUiClippedHudLayer());
 
-        _hasBuiltSlices = true;
-        Debug.Log($"{nameof(PitchCompassBehavior)}: Split pitch compass into {SliceCount} slices");
+        Debug.Log($"{nameof(PitchCompassBehavior)}: Built VR pitch ladder");
     }
 
-    private bool RefreshCockpitTransform()
-    {
-        if (_flightHud == null)
-        {
-            return false;
-        }
-
-        var cockpitTransform = CockpitTransformField.GetValue(_flightHud) as Transform;
-        if (cockpitTransform == null)
-        {
-            return false;
-        }
-
-        _cockpitTransform = cockpitTransform;
-        return true;
-    }
 
     private RectTransform CreateSliceRoot(RectTransform sourceRectTransform)
     {
-        var existing = _flightHud.transform.parent.Find(SliceRootName);
+        var existing = _flightHud.transform.Find(SliceRootName);
         if (existing != null)
         {
             Destroy(existing.gameObject);

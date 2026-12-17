@@ -115,7 +115,7 @@ public class VrUiCursor: NOVRBehaviour
 
     private const string ModePreference = "NOVR.CursorInputMode";
     // Keep these names stable: they form the PlayerPrefs keys.
-    internal enum CursorAction { HeadClick, ScrollUp, ScrollDown }
+    internal enum CursorAction { HeadClick, ScrollUp, ScrollDown, QuickRecenter }
     private readonly Dictionary<CursorAction, KeyCode> _buttons = new();
     public enum RuntimeInputMode { Auto = 0, Mouse = 1, Controller = 2, Head = 3 }
     internal RuntimeInputMode PreferredMode { get; private set; }
@@ -194,8 +194,10 @@ public class VrUiCursor: NOVRBehaviour
 
     internal bool TrySetButton(CursorAction action, KeyCode key)
     {
-        if (key != KeyCode.None && _buttons[action] != key &&
-            _buttons.ContainsValue(key))
+        if (key != KeyCode.None &&
+            ((_buttons[action] != key && _buttons.ContainsValue(key)) ||
+             (action == CursorAction.QuickRecenter &&
+              key == ModConfiguration.Instance.RecenterShortcut.Value)))
             return false;
 
         _buttons[action] = key;

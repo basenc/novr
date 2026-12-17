@@ -4,6 +4,7 @@ using HarmonyLib;
 using NOVR.VrCamera;
 using NOVR.VrUi.Native;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 
 namespace NOVR.VrUi;
@@ -101,8 +102,32 @@ public class NOUIManager : NOVRBehaviour
         camera.allowMSAA = false;
         camera.cullingMask = 1 << (int)layer;
         additionalCameraData.renderType = CameraRenderType.Overlay;
+        SelectUiRenderer(camera, additionalCameraData);
 
         return camera;
+    }
+
+    private static void SelectUiRenderer(Camera camera,
+        UniversalAdditionalCameraData data)
+    {
+        // MainRenderer excludes the VR layers from its transparent pass.
+        if (GraphicsSettings.currentRenderPipeline is
+            UniversalRenderPipelineAsset pipeline)
+        {
+            var renderers = pipeline.rendererDataList;
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                if (renderers[i] is UniversalRendererData renderer &&
+                    renderer.name == "CockpitRenderer" &&
+                    (renderer.transparentLayerMask.value & camera.cullingMask) != 0)
+                {
+                    data.SetRenderer(i);
+                    NOVRPlugin.LogSource.LogMessage(
+                        $"[NOUIManager] {camera.name} uses {renderer.name}");
+                    break;
+                }
+            }
+        }
     }
 
     private Camera CreateClippedHudCamera()
