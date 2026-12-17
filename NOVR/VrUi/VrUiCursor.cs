@@ -21,6 +21,17 @@ public class VrUiCursor: NOVRBehaviour
     protected override void Awake()
     {
         base.Awake();
+        var mode = (RuntimeInputMode)PlayerPrefs.GetInt(ModePreference);
+        PreferredMode = System.Enum.IsDefined(typeof(RuntimeInputMode), mode)
+            ? mode : RuntimeInputMode.Auto;
+        foreach (CursorAction action in System.Enum.GetValues(typeof(CursorAction)))
+        {
+            var key = (KeyCode)PlayerPrefs.GetInt($"NOVR.{action}");
+            _buttons[action] = System.Enum.IsDefined(typeof(KeyCode), key)
+                ? key : KeyCode.None;
+        }
+        _runtimeMode = PreferredMode;
+
         _instanceId = ++_instanceCount;
         if (Instance != null && Instance != this)
             if (NOVRPlugin.LogSource != null)
@@ -68,7 +79,13 @@ public class VrUiCursor: NOVRBehaviour
     private bool _hasProjectionReferenceOverride;
     private Quaternion _projectionReferenceRotation = Quaternion.identity;
 
-    private Mouse? _realMouse;
+    internal bool PrimaryButtonPressed { get; private set; }
+    internal bool PrimaryButtonHeld { get; private set; }
+    internal bool CapturingButton { get; set; }
+    internal bool ScrollButtonHeld { get; private set; }
+    private GameObject? _scrollTarget;
+    private int _scrollDirection;
+    private float _nextScrollTime;
     private bool _isOffscreen;
     private Canvas? _activeCanvas;
     private bool _hasActiveCanvas;
@@ -87,7 +104,7 @@ public class VrUiCursor: NOVRBehaviour
     // Controller input mode
     private bool _controllerModeActive;
     private bool _triggerIsPressed;
-    private bool _triggerWasPressed;
+
     private Vector3 _controllerOrigin;
     private Quaternion _controllerRotation;
 
@@ -96,11 +113,14 @@ public class VrUiCursor: NOVRBehaviour
     private const float DiagLogInterval = 1f;
     private static int _diagFrameCounter;
 
-    // Runtime input mode override — set by CheckModeToggleRequests() in response
-    // to a mouse left-click (→ Mouse) or controller trigger press (→ Controller).
-    // When _runtimeMode == Auto the config-driven default is used.
-    public enum RuntimeInputMode { Auto, Mouse, Controller }
-    private RuntimeInputMode _runtimeMode = RuntimeInputMode.Auto;
+    private const string ModePreference = "NOVR.CursorInputMode";
+    // Keep these names stable: they form the PlayerPrefs keys.
+    internal enum CursorAction { HeadClick, ScrollUp, ScrollDown }
+    private readonly Dictionary<CursorAction, KeyCode> _buttons = new();
+    public enum RuntimeInputMode { Auto = 0, Mouse = 1, Controller = 2, Head = 3 }
+    internal RuntimeInputMode PreferredMode { get; private set; }
+
+    private RuntimeInputMode _runtimeMode;
 
     // Angular dead-zone for controller ray — suppresses cursor movement when the
     // ray direction changes by less than this threshold, killing idle shimmer.
@@ -163,6 +183,26 @@ public class VrUiCursor: NOVRBehaviour
         _runtimeMode = mode;
     }
 
+    internal void SetPreferredMode(RuntimeInputMode mode)
+    {
+        PreferredMode = mode;
+        SetRuntimeMode(mode);
+        PlayerPrefs.SetInt(ModePreference, (int)mode);
+    }
+
+    internal KeyCode GetButton(CursorAction action) => _buttons[action];
+
+    internal bool TrySetButton(CursorAction action, KeyCode key)
+    {
+        if (key != KeyCode.None && _buttons[action] != key &&
+            _buttons.ContainsValue(key))
+            return false;
+
+        _buttons[action] = key;
+        PlayerPrefs.SetInt($"NOVR.{action}", (int)key);
+        return true;
+    }
+
     public void SetProjectionReferenceRotation(Quaternion referenceRotation)
     {
         _projectionReferenceRotation = referenceRotation;
@@ -193,15 +233,8 @@ public class VrUiCursor: NOVRBehaviour
     {
         if (!Application.isFocused)
         {
-            if (_cursor != null && _cursor.activeSelf)
-                _cursor.SetActive(false);
+            CancelPointer();
             return;
-        }
-
-        if (_realMouse == null)
-        {
-            _realMouse = Mouse.current ?? throw new System.InvalidOperationException(
-                $"[{nameof(VrUiCursor)}] Unity InputSystem could not find an active hardware Mouse device during initialization.");
         }
 
         if (Time.frameCount < 120 || Time.frameCount % 120 == 0)
@@ -211,27 +244,15 @@ public class VrUiCursor: NOVRBehaviour
         UpdateStandardUIModuleState();
         if (_texture == null) return;
 
-        CheckModeToggleRequests();
+        var mouse = Mouse.current;
+        bool headMode = _runtimeMode == RuntimeInputMode.Head;
+        if (!headMode) CheckModeToggleRequests(mouse);
 
-        // Determine input mode
-        string modeSetting = ModConfiguration.Instance.CursorInputMode.Value;
-        bool controllerAvailable = VrControllerInput.TryGetDominantHand(
-            out _controllerOrigin, out _controllerRotation, out _triggerIsPressed);
-
-        bool useController;
-        if (_runtimeMode == RuntimeInputMode.Controller)
-        {
-            useController = true;
-        }
-        else if (_runtimeMode == RuntimeInputMode.Mouse)
-        {
-            useController = false;
-        }
-        else
-        {
-            useController = modeSetting == "Controller" ||
-                            (modeSetting == "Auto" && controllerAvailable);
-        }
+        bool controllerAvailable = !headMode &&
+            VrControllerInput.TryGetDominantHand(out _controllerOrigin,
+                out _controllerRotation, out _triggerIsPressed);
+        _controllerModeActive = controllerAvailable &&
+            _runtimeMode is RuntimeInputMode.Controller or RuntimeInputMode.Auto;
 
         // Throttled diagnostic — show current mode + pose state once per second.
         // Gated behind VerboseDiagnostics to avoid string allocations during normal play.
@@ -241,89 +262,103 @@ public class VrUiCursor: NOVRBehaviour
             if (diagNow - _lastDiagLogTime > DiagLogInterval)
             {
                 _lastDiagLogTime = diagNow;
-                string branch = (useController && controllerAvailable) ? "CONTROLLER" : "MOUSE";
+                string branch = headMode ? "HEAD" :
+                    _controllerModeActive ? "CONTROLLER" : "MOUSE";
                 string cursorPosStr = (_cursor != null) ? _cursor.transform.position.ToString() : "<null>";
                 string cursorActiveStr = (_cursor != null) ? _cursor.activeSelf.ToString() : "<null>";
-                string msg = $"[VrUiCursor] mode='{modeSetting}' runtime={_runtimeMode} ctrlAvail={controllerAvailable} branch={branch} ctrlPos={_controllerOrigin} cursorPos={cursorPosStr} cursorActive={cursorActiveStr} trigger={_triggerIsPressed} _hasActiveCanvas={_hasActiveCanvas}";
+                string msg = $"[VrUiCursor] mode='{PreferredMode}' " +
+                    $"runtime={_runtimeMode} ctrlAvail={controllerAvailable} " +
+                    $"branch={branch} ctrlPos={_controllerOrigin} " +
+                    $"cursorPos={cursorPosStr} cursorActive={cursorActiveStr} " +
+                    $"trigger={_triggerIsPressed} _hasActiveCanvas={_hasActiveCanvas}";
                 if (NOVRPlugin.LogSource != null) NOVRPlugin.LogSource.LogMessage(msg);
                 else Debug.Log(msg);
             }
         }
 
-        if (useController && controllerAvailable)
+        var camera = UiCamera;
+        if (camera == null || (!_controllerModeActive && !IsRealCursorVisible()) ||
+            (headMode && GameManager.controlMapper?.isOpen == true))
         {
-            _controllerModeActive = true;
-            _triggerWasPressed = _triggerIsPressed && !_triggerWasPressed;
+            CancelPointer();
+            return;
+        }
 
-            // Use trigger was-pressed tracking for animation
-            bool triggerDownThisFrame = VrControllerInput.GetTriggerWasPressedThisFrame(
-                XRNode.RightHand) || VrControllerInput.GetTriggerWasPressedThisFrame(
-                XRNode.LeftHand);
-
+        if (headMode)
+        {
+            var head = camera.transform;
+            UpdateCursorRay(camera, new Ray(head.position, head.forward));
+            var click = GetButton(CursorAction.HeadClick);
+            bool assigned = !CapturingButton && click != KeyCode.None;
+            bool pressed = mouse?.leftButton.wasPressedThisFrame == true ||
+                (assigned && Input.GetKeyDown(click));
+            bool held = mouse?.leftButton.isPressed == true ||
+                (assigned && Input.GetKey(click));
+            // Treat overlapping inputs as one press. Ignore held keys on focus gain.
+            PrimaryButtonPressed = pressed && !_wasLeftDown;
+            PrimaryButtonHeld = pressed || (_wasLeftDown && held);
+        }
+        else if (_controllerModeActive)
+        {
             UpdateCursorAnglesFromController();
-
-            Vector2 screenPoint = GetScreenPoint();
-            if (!_isOffscreen)
-            {
-                _feedFrame = Time.frameCount;
-                _feedScreenPoint = screenPoint;
-                _feedCursorWorldPos = _cursor != null ? _cursor.transform.position : Vector3.zero;
-                var snapCam = UiCamera;
-                if (snapCam != null)
-                {
-                    _feedCameraPos = snapCam.transform.position;
-                    _feedCameraRot = snapCam.transform.rotation;
-                    var p = snapCam.projectionMatrix;
-                    _feedProjM00 = p.m00; _feedProjM11 = p.m11;
-                    _feedProjM02 = p.m02; _feedProjM12 = p.m12;
-                }
-
-                FirePointerEvents(screenPoint, _triggerIsPressed);
-            }
-
-            UpdateCursorAnimation(triggerDownThisFrame, _triggerIsPressed);
-
-            _triggerWasPressed = _triggerIsPressed;
+            PrimaryButtonPressed = _triggerIsPressed && !_wasLeftDown;
+            PrimaryButtonHeld = _triggerIsPressed;
+        }
+        else if (mouse != null)
+        {
+            UpdateCursorRay(camera, MouseRay(camera, mouse));
+            PrimaryButtonPressed = mouse.leftButton.wasPressedThisFrame;
+            PrimaryButtonHeld = mouse.leftButton.isPressed;
         }
         else
         {
-            _controllerModeActive = false;
-            if (!IsRealCursorVisible())
-            {
-                if (_cursor != null)
-                    _cursor.SetActive(false);
-                return;
-            }
-
-            UpdateCursorAngles();
-            var realMouse = _realMouse;
-            if (realMouse == null) return;
-
-            Vector2 screenPoint = GetScreenPoint();
-            if (!_isOffscreen)
-            {
-                _feedFrame = Time.frameCount;
-                _feedScreenPoint = screenPoint;
-                _feedCursorWorldPos = _cursor != null ? _cursor.transform.position : Vector3.zero;
-                var snapCam = UiCamera;
-                if (snapCam != null)
-                {
-                    _feedCameraPos = snapCam.transform.position;
-                    _feedCameraRot = snapCam.transform.rotation;
-                    var p = snapCam.projectionMatrix;
-                    _feedProjM00 = p.m00; _feedProjM11 = p.m11;
-                    _feedProjM02 = p.m02; _feedProjM12 = p.m12;
-                }
-                FirePointerEvents(screenPoint, realMouse.leftButton.isPressed);
-            }
-
-            UpdateCursorAnimation(realMouse.leftButton.wasPressedThisFrame, realMouse.leftButton.isPressed);
+            CancelPointer();
+            return;
         }
+
+        Vector2 screenPoint = GetScreenPoint();
+        if (!IsActive || _isOffscreen)
+        {
+            CancelPointer();
+            return;
+        }
+
+        _feedFrame = Time.frameCount;
+        _feedScreenPoint = screenPoint;
+        _feedCursorWorldPos = CursorPosition;
+        _feedCameraPos = camera.transform.position;
+        _feedCameraRot = camera.transform.rotation;
+        var p = camera.projectionMatrix;
+        _feedProjM00 = p.m00; _feedProjM11 = p.m11;
+        _feedProjM02 = p.m02; _feedProjM12 = p.m12;
+
+        FirePointerEvents(screenPoint, PrimaryButtonHeld);
+        UpdateCursorAnimation(PrimaryButtonPressed, PrimaryButtonHeld);
     }
 
-    private void CheckModeToggleRequests()
+    private void CancelPointer()
     {
-        if (_realMouse != null && _realMouse.leftButton.wasPressedThisFrame
+        _activeCanvas = null;
+        _hasActiveCanvas = false;
+        VrCanvasHitTester.LastActiveCanvas = null;
+        PrimaryButtonPressed = false;
+        PrimaryButtonHeld = false;
+        ScrollButtonHeld = false;
+        _scrollTarget = null;
+        _scrollDirection = 0;
+        if (_cursor != null && _cursor.activeSelf) _cursor.SetActive(false);
+
+        // Send exit and release without a click target.
+        if (_hovered != null || _wasLeftDown)
+            FirePointerEvents(Vector2.zero, false);
+        _wasLeftDown = false;
+        _pointerPress = null;
+        _hovered = null;
+    }
+
+    private void CheckModeToggleRequests(Mouse? mouse)
+    {
+        if (mouse != null && mouse.leftButton.wasPressedThisFrame
             && _runtimeMode != RuntimeInputMode.Mouse)
         {
             _runtimeMode = RuntimeInputMode.Mouse;
@@ -336,6 +371,48 @@ public class VrUiCursor: NOVRBehaviour
         if (triggerPressedThisFrame && _runtimeMode != RuntimeInputMode.Controller)
         {
             _runtimeMode = RuntimeInputMode.Controller;
+        }
+    }
+
+    private void SendScroll(PointerEventData pointer, GameObject? graphic)
+    {
+        bool enabled = !CapturingButton && graphic != null &&
+            GameManager.controlMapper?.isOpen != true;
+        var up = GetButton(CursorAction.ScrollUp);
+        var down = GetButton(CursorAction.ScrollDown);
+        bool upHeld = enabled && up != KeyCode.None && Input.GetKey(up);
+        bool downHeld = enabled && down != KeyCode.None && Input.GetKey(down);
+        ScrollButtonHeld = upHeld || downHeld;
+
+        int direction = upHeld == downHeld ? 0 : upHeld ? 1 : -1;
+        var delta = enabled ? Input.mouseScrollDelta : Vector2.zero;
+        var target = direction != 0 || delta != Vector2.zero
+            ? ExecuteEvents.GetEventHandler<IScrollHandler>(graphic) : null;
+
+        // Repeat only on the list where the physical press started.
+        if (direction != 0 && target != null)
+        {
+            bool pressed = Input.GetKeyDown(direction > 0 ? up : down);
+            bool repeat = target == _scrollTarget && direction == _scrollDirection &&
+                Time.unscaledTime >= _nextScrollTime;
+            if (pressed || repeat)
+            {
+                delta.y += direction;
+                _scrollTarget = target;
+                _scrollDirection = direction;
+                _nextScrollTime = Time.unscaledTime + (pressed ? 0.4f : 0.1f);
+            }
+        }
+        if (target != _scrollTarget || direction != _scrollDirection)
+        {
+            _scrollTarget = null;
+            _scrollDirection = 0;
+        }
+
+        if (target != null && delta != Vector2.zero)
+        {
+            pointer.scrollDelta = delta;
+            ExecuteEvents.Execute(target, pointer, ExecuteEvents.scrollHandler);
         }
     }
 
@@ -356,6 +433,7 @@ public class VrUiCursor: NOVRBehaviour
 
         ped.position = screenPoint;
         ped.delta = Vector2.zero;
+        ped.scrollDelta = Vector2.zero;
         ped.button = PointerEventData.InputButton.Left;
 
         var (hit, current) = _activeCanvas != null && _hasActiveCanvas
@@ -386,6 +464,8 @@ public class VrUiCursor: NOVRBehaviour
             if (selectable != null)
                 _cursorOverInteractive = true;
         }
+
+        SendScroll(ped, hit.gameObject);
 
         // Click handling
         if (isLeftDown)
@@ -544,22 +624,8 @@ public class VrUiCursor: NOVRBehaviour
             _inputSystemUIInputModule.enabled = controlMapperOpen;
     }
 
-    private void UpdateCursorAngles()
+    private Ray MouseRay(Camera camera, Mouse mouse)
     {
-        var camera = UiCamera;
-        if (camera == null) return;
-
-        EnsureCursorCanvas(camera);
-
-        if (_cursor == null || _cursorRectTransform == null)
-            return;
-
-        if (!_cursor.activeSelf)
-            _cursor.SetActive(true);
-
-        var mouse = _realMouse;
-        if (mouse == null) return;
-
         var mousePos = mouse.position.ReadValue();
 
         Transform anchor = GetAnchorTransform();
@@ -572,7 +638,14 @@ public class VrUiCursor: NOVRBehaviour
         Vector3 localDir = Quaternion.Euler(-cursorPitch, cursorYaw, 0f) * Vector3.forward;
         Vector3 worldDir = referenceRotation * localDir;
 
-        Ray probeRay = new Ray(probeOrigin, worldDir);
+        return new Ray(probeOrigin, worldDir);
+    }
+
+    private void UpdateCursorRay(Camera camera, Ray probeRay)
+    {
+        EnsureCursorCanvas(camera);
+        if (_cursor == null || _cursorRectTransform == null) return;
+        if (!_cursor.activeSelf) _cursor.SetActive(true);
         _lastProbeRay = probeRay;
 
         // Find the first canvas plane the ray intersects (no rect clamping)

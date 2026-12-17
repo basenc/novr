@@ -14,8 +14,7 @@ public class VrPointerState
 
     public void Update(VrUiCursor? cursor)
     {
-        var mouse = Mouse.current;
-        IsAvailable = cursor != null && cursor.IsActive && mouse != null;
+        IsAvailable = cursor != null && cursor.IsActive;
         if (!IsAvailable)
         {
             PrimaryButtonPressed = false;
@@ -26,8 +25,8 @@ public class VrPointerState
 
         ScreenPosition = cursor!.GetScreenPoint();
         WorldPosition = cursor.CursorPosition;
-        PrimaryButtonPressed = mouse!.leftButton.wasPressedThisFrame;
-        PrimaryButtonHeld = mouse.leftButton.isPressed;
-        Scroll = mouse.scroll.ReadValue();
+        PrimaryButtonPressed = cursor.PrimaryButtonPressed;
+        PrimaryButtonHeld = cursor.PrimaryButtonHeld;
+        Scroll = Mouse.current?.scroll.ReadValue() ?? Vector2.zero;
     }
 }

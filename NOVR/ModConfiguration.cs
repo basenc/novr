@@ -20,7 +20,6 @@ public class ModConfiguration
     public readonly ConfigEntry<float> ZoomSpeed;
     public readonly ConfigEntry<float> MaximumZoom;
     public readonly ConfigEntry<bool> InstantZoomOut;
-    public readonly ConfigEntry<string> CursorInputMode;
     public readonly ConfigEntry<bool> EnableNativeMenuEnvironment;
     public readonly ConfigEntry<bool> EnableExperimentalSteamVrControllerProfiles;
     public readonly ConfigEntry<bool> LogXrStartupDiagnostics;
@@ -91,11 +90,7 @@ public class ModConfiguration
             "Instant Zoom Out",
             false,
             "When enabled, any Zoom View out input immediately returns the headset view to 1x magnification.");
-        CursorInputMode = config.Bind(
-            "Experimental",
-            "Cursor Input Mode",
-            "Auto",
-            "Selects input source for the VR UI cursor. 'Auto' = use controller if tracked, else mouse. 'Mouse' = always use mouse. 'Controller' = always use controller ray.");
+
 
         EnableNativeMenuEnvironment = config.Bind(
             "Experimental",

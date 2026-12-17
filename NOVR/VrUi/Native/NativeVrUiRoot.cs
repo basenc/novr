@@ -325,9 +325,6 @@ public class NativeVrUiRoot : NOVRBehaviour
         }
 
         _lastNativeUiVisibleTime = Time.unscaledTime;
-        SetUtilityWidgetMode(UtilityWidgetMode.Recenter);
-        
-
         _root.transform.SetParent(null, true);
         ApplyMenuAnchor(
             menuDistance,
@@ -336,6 +333,7 @@ public class NativeVrUiRoot : NOVRBehaviour
                 ? NativeMenuEnvironmentMinimumMenuCenterHeightBelowHeadMeters
                 : MinimumMenuCenterHeightBelowHeadMeters);
         ApplyNativeCursorProjectionReference();
+        SetUtilityWidgetMode(UtilityWidgetMode.Recenter);
     }
 
     private void ApplyMenuAnchor(float menuDistance, float menuHeightOffset, float minimumMenuCenterHeightBelowHeadMeters)
@@ -498,11 +496,26 @@ public class NativeVrUiRoot : NOVRBehaviour
     {
         if (_recenterWidgetRoot == null) return;
 
-        var reference = APIBus.CockpitHudReference.transform;
-        _recenterWidgetRoot.transform.SetParent(reference, false);
-        _recenterWidgetRoot.transform.localPosition = new Vector3(0f, RecenterWidgetVerticalOffsetMeters, RecenterWidgetDistanceMeters);
-        _recenterWidgetRoot.transform.localRotation = Quaternion.identity;
-        _recenterWidgetRoot.transform.localScale = Vector3.one * RecenterWidgetCanvasScale;
+        var widget = _recenterWidgetRoot.transform;
+        if (_utilityWidgetMode == UtilityWidgetMode.Recenter && _root != null &&
+            VrUiCursor.I?.RuntimeMode == VrUiCursor.RuntimeInputMode.Head)
+        {
+            // Keep a separate root canvas for the widget's raycaster.
+            var menu = _root.transform;
+            float y = -(NativeCanvasSize.y + RecenterWidgetCanvasSize.y) / 2f;
+            widget.SetParent(null, false);
+            widget.SetPositionAndRotation(
+                menu.TransformPoint(0f, y, 0f), menu.rotation);
+            widget.localScale = menu.localScale;
+        }
+        else
+        {
+            widget.SetParent(APIBus.CockpitHudReference.transform, false);
+            widget.localPosition = new Vector3(0f,
+                RecenterWidgetVerticalOffsetMeters, RecenterWidgetDistanceMeters);
+            widget.localRotation = Quaternion.identity;
+            widget.localScale = Vector3.one * RecenterWidgetCanvasScale;
+        }
 
         if (_recenterWidgetCanvas != null)
         {

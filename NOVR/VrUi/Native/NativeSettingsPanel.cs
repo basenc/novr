@@ -43,6 +43,12 @@ public class NativeSettingsPanel : MonoBehaviour
     private BindingEntry? _queuedBinding;
     private BindingEntry? _activeBinding;
     private float _queuedBindingStartTime;
+    private VrUiCursor? _captureCursor;
+    private VrUiCursor.CursorAction _captureAction;
+    private float _cursorCaptureStartTime;
+    private bool _cursorBindingConflict;
+    private static readonly KeyCode[] CaptureKeys =
+        (KeyCode[])Enum.GetValues(typeof(KeyCode));
     private int _bindingDeviceFilterIndex;
     private BindingVisibilityFilter _bindingVisibilityFilter = BindingVisibilityFilter.All;
     private bool _bindingEntriesDirty = true;
@@ -82,8 +88,15 @@ public class NativeSettingsPanel : MonoBehaviour
         NativePanelTransition.SetVisible(_container, visible);
     }
 
+    private void OnDisable()
+    {
+        StopCursorCapture();
+    }
+
     private void Update()
     {
+        if (_captureCursor != null) UpdateCursorCapture(_captureCursor);
+
         if (_queuedBinding != null && Time.unscaledTime >= _queuedBindingStartTime)
         {
             var binding = _queuedBinding;
@@ -95,7 +108,10 @@ public class NativeSettingsPanel : MonoBehaviour
         {
             UpdateVisibleBindingAxisValues();
 
-            if (_queuedBinding == null && _activeBinding == null)
+            // A cursor button can also activate a mapped game action.
+            var cursor = VrUiCursor.I;
+            if (_queuedBinding == null && _activeBinding == null &&
+                cursor?.PrimaryButtonHeld != true && cursor?.ScrollButtonHeld != true)
             {
                 UpdateActiveBindingFocus();
             }
@@ -118,6 +134,7 @@ public class NativeSettingsPanel : MonoBehaviour
         AddTabButton(tabPanel, SettingsTab.Bindings, "BINDINGS", 105f);
         AddTabButton(tabPanel, SettingsTab.Hud, "HUD", 45f);
         AddTabButton(tabPanel, SettingsTab.Chat, "CHAT", -15f);
+        AddTabButton(tabPanel, SettingsTab.Cursor, "VR CURSOR", -75f);
 
         _contentRoot = CreatePanel("Settings Content", _container, PanelColor, new Vector2(170f, -15f), new Vector2(1440f, 950f));
         CreateMenuButton("BACK", _container, new Vector2(NativeUiLayout.FooterLeftX, NativeUiLayout.FooterY), NativeUiLayout.FooterButtonSize, BackButtonColor, BackToMainMenu, 15);
@@ -138,10 +155,7 @@ public class NativeSettingsPanel : MonoBehaviour
     {
         if (_currentTab == tab) return;
 
-        if (_currentTab == SettingsTab.Bindings)
-        {
-            CancelBindingCapture(null);
-        }
+        CancelBindingCapture(null);
 
         _currentTab = tab;
         SetActiveTabButtonColors();
@@ -188,6 +202,10 @@ public class NativeSettingsPanel : MonoBehaviour
             case SettingsTab.Hud:
                 CreateContentTitle("HUD");
                 RenderHudTab();
+                break;
+            case SettingsTab.Cursor:
+                CreateContentTitle("VR CURSOR");
+                RenderCursorTab();
                 break;
             case SettingsTab.Chat:
                 CreateContentTitle("CHAT");
@@ -289,6 +307,109 @@ public class NativeSettingsPanel : MonoBehaviour
         AddFloatRow("Button Hold Delay", () => PlayerSettings.pressDelay, value => SetPlayerFloat("PressDelay", value, static assigned => PlayerSettings.pressDelay = assigned, apply: true), 0f, 1f, 0.05f, value => $"{value:0.00} s");
     }
 
+    private void RenderCursorTab()
+    {
+        var cursor = VrUiCursor.I;
+        if (cursor == null || _contentRoot == null) return;
+
+        if (_captureCursor != null)
+        {
+            AddReadOnlyRow(_cursorBindingConflict
+                ? "Another cursor action uses this button. Press a different button."
+                : "Press a joystick button or key within 8 seconds.");
+            AddActionRow("Keep the current assignment", "CANCEL", () =>
+            {
+                StopCursorCapture();
+                RenderCurrentTab();
+            });
+            return;
+        }
+
+        var modes = Enum.GetValues(typeof(VrUiCursor.RuntimeInputMode));
+        float y = ConsumeRowY();
+        foreach (VrUiCursor.RuntimeInputMode mode in modes)
+        {
+            float x = ((int)mode - 1.5f) * 200f;
+            var color = mode == cursor.PreferredMode
+                ? ButtonSelectedColor : ButtonColor;
+            CreateMenuButton(mode.ToString(), _contentRoot, new Vector2(x, y),
+                new Vector2(170f, 32f), color, () =>
+                {
+                    cursor.SetPreferredMode(mode);
+                    ApplyAndRefresh();
+                });
+        }
+
+        AddReadOnlyRow("Head: point with your headset. Left mouse click stays active.");
+        AddReadOnlyRow("Point at a list and hold a scroll button to repeat.");
+        AddCursorBinding(cursor, VrUiCursor.CursorAction.HeadClick, "Head Click");
+        AddCursorBinding(cursor, VrUiCursor.CursorAction.ScrollUp, "Scroll Up");
+        AddCursorBinding(cursor, VrUiCursor.CursorAction.ScrollDown, "Scroll Down");
+    }
+
+    private void AddCursorBinding(VrUiCursor cursor,
+        VrUiCursor.CursorAction action, string name)
+    {
+        var key = cursor.GetButton(action);
+        var label = key == KeyCode.None ? "Unassigned" : key.ToString();
+        AddActionRow($"{name}: {label}", "ASSIGN", () =>
+        {
+            _captureCursor = cursor;
+            _captureAction = action;
+            _cursorBindingConflict = false;
+            cursor.CapturingButton = true;
+            _cursorCaptureStartTime = Time.unscaledTime + BindingCaptureDelaySeconds;
+            RenderCurrentTab();
+        });
+        if (key != KeyCode.None)
+        {
+            AddActionRow($"Remove {name}", "CLEAR", () =>
+            {
+                cursor.TrySetButton(action, KeyCode.None);
+                ApplyAndRefresh();
+            });
+        }
+    }
+
+    private void UpdateCursorCapture(VrUiCursor cursor)
+    {
+        float elapsed = Time.unscaledTime - _cursorCaptureStartTime;
+        if (!Application.isFocused || elapsed >= BindingCaptureTimeoutSeconds ||
+            Input.GetKeyDown(KeyCode.Escape))
+        {
+            StopCursorCapture();
+            RenderCurrentTab();
+        }
+        else if (elapsed >= 0f)
+        {
+            // Check device-specific buttons before Unity's generic joystick aliases.
+            for (int i = CaptureKeys.Length - 1; i >= 0; i--)
+            {
+                var key = CaptureKeys[i];
+                if (key is KeyCode.None or KeyCode.Mouse0 || !Input.GetKeyDown(key))
+                    continue;
+
+                if (cursor.TrySetButton(_captureAction, key))
+                {
+                    StopCursorCapture();
+                    ApplyAndRefresh();
+                }
+                else
+                {
+                    _cursorBindingConflict = true;
+                    RenderCurrentTab();
+                }
+                break;
+            }
+        }
+    }
+
+    private void StopCursorCapture()
+    {
+        if (_captureCursor != null) _captureCursor.CapturingButton = false;
+        _captureCursor = null;
+    }
+
     private void RenderBindingsTab()
     {
         if (_contentRoot == null) return;
@@ -357,7 +478,7 @@ public class NativeSettingsPanel : MonoBehaviour
         scrollRect.horizontal = false;
         scrollRect.vertical = true;
         scrollRect.movementType = ScrollRect.MovementType.Clamped;
-        scrollRect.scrollSensitivity = 34f;
+        scrollRect.scrollSensitivity = BindingScrollRowHeight;
         scrollRect.viewport = viewport;
 
         var contentHeight = Mathf.Max(viewportSize.y, visibleEntries.Count * BindingScrollRowHeight);
@@ -1246,6 +1367,7 @@ public class NativeSettingsPanel : MonoBehaviour
 
     private void CancelBindingCapture(string? status)
     {
+        StopCursorCapture();
         _queuedBinding = null;
         if (_inputMapper != null)
         {
@@ -1731,7 +1853,10 @@ public class NativeSettingsPanel : MonoBehaviour
         return textComponent;
     }
 
-    private Button CreateMenuButton(string label, RectTransform parent, Vector2 anchoredPosition, Vector2 size, Color color, UnityEngine.Events.UnityAction onClick, int fontSize = 15)
+    private Button CreateMenuButton(
+        string label, RectTransform parent, Vector2 anchoredPosition,
+        Vector2 size, Color color, UnityEngine.Events.UnityAction onClick,
+        int fontSize = 15)
     {
         var rectTransform = CreateImage(label, parent, color, anchoredPosition, size);
         var button = rectTransform.gameObject.AddComponent<Button>();
@@ -1763,7 +1888,8 @@ public class NativeSettingsPanel : MonoBehaviour
         Controls,
         Bindings,
         Hud,
-        Chat
+        Chat,
+        Cursor
     }
 
     private enum BindingVisibilityFilter
